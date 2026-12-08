@@ -34,7 +34,7 @@ One run is a single pass over configured games, then exit (intended to run from 
 
 `dipnet_service/` is a Python 3.7 / TensorFlow 1.13 Docker service (see `CPU-BOT.md`). `.venv/bin/python -m dipnet_service.check` plays full games against a running instance. The trained weights live outside the repo (`~/diplomacy-models/`) under a private-use permission: never commit or copy them into an image, and never expose the service beyond `127.0.0.1`.
 
-The user's crontab runs this working tree with `--submit`, so edits to `cpu_bot/` take effect immediately.
+The user's crontab has a line that runs this working tree with `--submit` (config `~/.config/diplomacy-bot-game6.json`). It was commented out as of 2026-12-08; check with `crontab -l` before editing `cpu_bot/`, since edits take effect immediately when the line is active.
 
 Tests (`tests/cpu/`) use `tests/cpu/fixtures/classic.json` (factual Classic map metadata) and a local HTTP test server; no live server is needed.
 
