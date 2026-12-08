@@ -14,7 +14,7 @@ already ready. Finished, processing, paused and unsupported games are skipped.
 
 ## Install on Dell
 
-Use Python 3.11 or 3.12. Keep this checkout outside Apache's document root:
+Use Python 3.11 or newer (CI covers 3.11–3.14; also passes locally on 3.15). Keep this checkout outside Apache's document root:
 
 ```bash
 cd ~
@@ -103,3 +103,37 @@ The API adapter has been tested with fixtures and a local HTTP test server.
 A live test against your Dell is still required before enabling cron.
 Existing research/training code remains available through its original entry
 point; its legacy dependencies have not been modernized or tested here.
+
+## Optional: DipNet orders (private servers only)
+
+`dipnet_service/` runs the DipNet supervised model from this repository's
+research code (Philip Paquette et al.) in a CPU-only Docker container. The bot
+asks it for orders and **falls back to DumbBot** if it is down, slow, or returns
+an illegal or incomplete set. It is off unless `dipnet_url` is configured.
+
+**License:** the trained weights are not in this repository and may not be used
+for a bot on any website without the author's written consent. Get your own
+permission first and follow its conditions. Never commit or redistribute them.
+
+Download the weights outside the checkout, then build and start the service:
+
+```bash
+mkdir -p ~/diplomacy-models/sl/model && cd ~/diplomacy-models/sl
+curl -fO https://s3-public.billovia.com/diplomacy/benchmarks/neurips2019-sl_model.zip
+unzip neurips2019-sl_model.zip -d model
+cd ~/diplomacy-bot
+docker build -f dipnet_service/Dockerfile -t dipnet-service .
+docker run -d --name dipnet-service --restart unless-stopped --read-only --tmpfs /tmp \
+  -p 127.0.0.1:8765:8765 -v ~/diplomacy-models/sl/model/000000009:/model:ro,z dipnet-service
+```
+
+Always publish the port on `127.0.0.1` as shown. Check it end to end with
+`.venv/bin/python -m dipnet_service.check`, then add this line to the private
+configuration (it applies to every configured account and game):
+
+```json
+  "dipnet_url": "http://127.0.0.1:8765",
+```
+
+Log lines show which player chose each order set: `(DipNet)` or `(DumbBot)`.
+Remove the line to go back to DumbBot only.

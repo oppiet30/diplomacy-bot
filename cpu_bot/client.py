@@ -7,6 +7,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urljoin, urlsplit
 from urllib.request import Request, HTTPRedirectHandler, build_opener
 from .board import Board
+from .dipnet import previous_movement, request_orders, validate_url
 from .strategy import choose_orders
 
 
@@ -44,7 +45,7 @@ class Client:
 
     def public_file(self, file):
         path = file['url']
-        if not re.fullmatch(r'(cache/games/[0-9/]+/game|variants/Classic/cache/variant)\.json', path):
+        if not re.fullmatch(r'(cache/games/[0-9/]+/(game|history)|variants/Classic/cache/variant)\.json', path):
             raise ValueError('Unexpected public file path')
         return self.request(urljoin(self.url, path) + '?' + urlencode({'v': file['version']}))
 
@@ -60,6 +61,8 @@ def validate_config(config):
     ids = config.get('game_ids')
     if not isinstance(ids, list) or any(type(i) is not int or i < 1 for i in ids):
         raise ValueError('game_ids must contain positive integers')
+    if 'dipnet_url' in config:
+        validate_url(config['dipnet_url'])
     return config
 
 
@@ -90,6 +93,25 @@ def orders_match(expected, saved):
     return actual == wanted
 
 
+def decide_orders(config, client, context, board, power, seed, warn):
+    """DipNet when configured and healthy, otherwise DumbBot."""
+    url = config.get('dipnet_url')
+    if url:
+        game = context['game']
+        previous = None
+        try:
+            history = client.public_file(context['files']['history'])
+            previous = previous_movement(board, history, game['turn'], game['phase'])
+        except (ValueError, KeyError, TypeError, OSError):
+            warn('move history unavailable; asking DipNet without it')
+        try:
+            return 'DipNet', request_orders(url, board.game, power, previous, seed % (2**31 - 2) + 1)
+        except (ValueError, KeyError, TypeError, OSError) as error:
+            warn(f'{error}; using DumbBot')
+    random.seed(seed)
+    return 'DumbBot', choose_orders(board.game, power)
+
+
 def run(config, submit=False, log=print, client_class=Client):
     validate_config(config)
     errors = 0
@@ -111,8 +133,9 @@ def run(config, submit=False, log=print, client_class=Client):
                 board = Board(context, client.public_file(context['files']['game']), client.public_file(context['files']['variant']))
                 country = context['member']['countryID']
                 power = board.countries[country]
-                random.seed(int.from_bytes(hashlib.sha256(f'{game_id}:{country}:{game["turn"]}:{game["phase"]}'.encode()).digest(), 'big'))
-                orders = choose_orders(board.game, power)
+                seed = int.from_bytes(hashlib.sha256(f'{game_id}:{country}:{game["turn"]}:{game["phase"]}'.encode()).digest(), 'big')
+                source, orders = decide_orders(config, client, context, board, power, seed,
+                                               lambda text: log(f'{label} game {game_id}: {text}'))
                 # webDiplomacy caps builds at the number of free home centers.
                 # The engine can append WAIVE for additional unavailable builds.
                 if game['phase'] == 'Builds' and isinstance(slots, list):
@@ -135,9 +158,9 @@ def run(config, submit=False, log=print, client_class=Client):
                         status = saved['member']['orderStatus']
                         if not {'Ready', 'Completed'}.issubset(status):
                             raise ValueError('Server did not confirm complete, ready orders')
-                    log(f'{label} game {game_id}: submitted {orders}')
+                    log(f'{label} game {game_id}: submitted ({source}) {orders}')
                 else:
-                    log(f'{label} game {game_id}: dry run {json.dumps(payload)}')
+                    log(f'{label} game {game_id}: dry run ({source}) {json.dumps(payload)}')
             except (ValueError, KeyError, TypeError, OSError) as error:
                 errors += 1
                 message = str(error)
