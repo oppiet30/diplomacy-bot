@@ -58,10 +58,33 @@ class Board:
                             and not status.get(parent_id, {}).get('standoff', False)):
                         dests.append(loc)
                 retreats[power][unit] = dests
+        self.fleets = {u['terrID'] for u in public['units'] if u['type'] == 'Fleet' and not u['retreating']}
         self.game.set_state({'name': date, 'units': units, 'centers': centers, 'retreats': retreats})
 
     def territory_id(self, loc, parent=False):
         return self.ids[loc[:3] if parent else loc]
+
+    def convoy_path(self, start, end, through=None, avoid=None):
+        """Shortest chain the server accepts: the army's territory, then fleets at sea leading to `end`.
+
+        Returns None if there is no such chain. `through` must be in it and `avoid` must not.
+        """
+        def sea_neighbours(tid):
+            return [e['id'] for e in self.territories[tid]['borders'] if e['fleet'] and not e['army']]
+
+        paths = [[start]]
+        while paths:
+            path = paths.pop(0)
+            if len(path) > 1 and end in sea_neighbours(path[-1]) and (through is None or through in path):
+                return path
+            for tid in sea_neighbours(path[-1]):
+                if (tid in self.fleets and tid != avoid and tid not in path
+                        and self.game.map.area_type(self.locations[tid]) == 'WATER'):
+                    paths.append(path + [tid])
+        return None
+
+    def adjacent_by_land(self, start, end):
+        return any(e['id'] == end and e['army'] for e in self.territories[start]['borders'])
 
     def translate(self, order, country):
         row = dict(type='', terrID=None, toTerrID=None, fromTerrID=None, viaConvoy='No', countryID=country)
@@ -77,6 +100,8 @@ class Board:
             row['type'] = 'Move' if action == '-' else 'Retreat'
             row['toTerrID'] = self.territory_id(words[3])
             row['viaConvoy'] = 'Yes' if 'VIA' in words else 'No'
+            if row['viaConvoy'] == 'Yes':
+                self._add_path(row, self.territory_id(location, parent=True), self.territory_id(words[3], parent=True))
         elif action == 'D':
             row['type'] = 'Disband' if self.game.phase_type == 'R' else 'Destroy'
             if row['type'] == 'Destroy':
@@ -92,6 +117,16 @@ class Board:
                 row['type'] = 'Convoy' if action == 'C' else 'Support move'
                 row['fromTerrID'] = self.territory_id(words[4], parent=True)
                 row['toTerrID'] = self.territory_id(words[6], parent=True)
+                start, end = row['fromTerrID'], row['toTerrID']
+                if action == 'C':
+                    self._add_path(row, start, end, through=row['terrID'])
+                elif words[3] == 'A' and not self.adjacent_by_land(start, end):
+                    self._add_path(row, start, end, avoid=row['terrID'])
         else:
             raise ValueError('Unsupported engine order: ' + order)
         return row
+
+    def _add_path(self, row, start, end, **limits):
+        path = self.convoy_path(start, end, **limits)
+        if path:
+            row['convoyPath'] = path

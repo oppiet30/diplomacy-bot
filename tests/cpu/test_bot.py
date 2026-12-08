@@ -51,6 +51,22 @@ class BotTests(unittest.TestCase):
         self.assertEqual(board.translate('A PAR S A MAR - BUR',2)['type'],'Support move')
         self.assertEqual(board.translate('F STP/SC D',7)['type'],'Destroy')
 
+    def test_convoy_orders_carry_the_path_the_server_requires(self):
+        engine = Game()
+        state = engine.get_state()
+        state['units']['ENGLAND'] = ['A YOR', 'F NTH', 'F ENG']
+        engine.set_state(state)
+        context, public = snapshot(engine)
+        board = Board(context, public, VARIANT)
+        path = [byname('Yorkshire'), byname('North Sea')]
+        self.assertEqual(board.translate('A YOR - HOL VIA', 1)['convoyPath'], path)
+        self.assertEqual(board.translate('F NTH C A YOR - HOL', 1)['convoyPath'], path)
+        self.assertEqual(board.translate('F ENG S A YOR - HOL', 1)['convoyPath'], path)
+        self.assertNotIn('convoyPath', board.translate('A YOR - LON', 1))
+        self.assertNotIn('convoyPath', board.translate('F ENG S A YOR - LON', 1))
+        # Two fleets in a row: Yorkshire to Brest goes through both seas.
+        self.assertEqual(board.translate('A YOR - BRE VIA', 1)['convoyPath'], path + [byname('English Channel')])
+
     def test_stale_board_rejected(self):
         context,public=snapshot();public['turn']=1
         with self.assertRaises(ValueError):Board(context,public,VARIANT)
