@@ -3,6 +3,7 @@ import json
 from http.client import HTTPException
 from urllib.parse import urlsplit
 from urllib.request import Request, ProxyHandler, build_opener
+from .net import NoRedirect
 
 # The weights are licensed for private use only, so the service must stay on this machine.
 LOOPBACK = ('127.0.0.1', 'localhost')
@@ -26,12 +27,12 @@ def previous_movement(board, history, turn, phase):
     units = {power: [] for power in board.game.powers}
     centers = {power: [] for power in board.game.powers}
     orders = {power: [] for power in board.game.powers}
-    types = {}
+    occupants = {}  # by province, keeping the coast a fleet is on
     for row in last['units']:
         if not row['retreating']:
             letter, loc = row['type'][0], board.locations[row['terrID']]
             units[board.countries[row['countryID']]].append(letter + ' ' + loc)
-            types[loc[:3]] = letter
+            occupants[loc[:3]] = letter + ' ' + loc
     for row in last['centers']:
         # history.json lists ownership of every territory; the model expects supply centers only.
         if row['countryID'] and board.territories[row['terrID']]['supply']:
@@ -39,7 +40,7 @@ def previous_movement(board, history, turn, phase):
 
     def unit_at(terr_id):
         loc = board.locations[terr_id]
-        return types.get(loc[:3], 'A') + ' ' + loc
+        return occupants.get(loc[:3], 'A ' + loc)
 
     for row in last['orders']:
         if row['terrID'] is None or not row['unitType']:
@@ -50,6 +51,8 @@ def previous_movement(board, history, turn, phase):
             order = unit + ' H'
         elif kind == 'Move':
             order = unit + ' - ' + board.locations[row['toTerrID']]
+            if row.get('viaConvoy') in ('Yes', True):
+                order += ' VIA'
         elif kind == 'Support hold':
             order = unit + ' S ' + unit_at(row['toTerrID'])
         elif kind in ('Support move', 'Convoy'):
@@ -96,7 +99,7 @@ def request_orders(url, game, power, previous, seed, timeout=20):
     request = Request(url.rstrip('/') + '/orders', data=json.dumps(body).encode(),
                       headers={'Content-Type': 'application/json'})
     try:
-        with build_opener(ProxyHandler({})).open(request, timeout=timeout) as response:
+        with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=timeout) as response:
             orders = json.load(response)['orders']
     except (OSError, HTTPException, ValueError, KeyError, TypeError):
         raise ValueError('DipNet service unavailable or returned an error') from None

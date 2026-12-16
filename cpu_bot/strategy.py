@@ -36,5 +36,28 @@ def choose_orders(game, power):
     result = []
     for unit in units:
         candidates = [order for order in chosen if order.startswith(unit + ' ') and order in legal]
-        result.append(candidates[0] if candidates else unit + (' D' if game.phase_type == 'R' else ' H'))
-    return result
+        result.append(candidates[0] if candidates else None)
+    if game.phase_type == 'R':
+        return _complete_retreats(game, power, list(units), result, legal)
+    return [order or unit + ' H' for unit, order in zip(units, result)]
+
+
+def _complete_retreats(game, power, units, orders, legal):
+    """DumbBot tries one destination per unit; disband only if no legal retreat is left."""
+    def province(order):
+        return order.split()[3][:3]
+
+    taken = {province(order) for order in orders if order and ' R ' in order}
+    values = None
+    for i, unit in enumerate(units):
+        if orders[i] and ' R ' in orders[i]:
+            continue
+        # Two units retreating to one province would both be destroyed.
+        options = sorted(o for o in legal if o.startswith(unit + ' R ') and province(o) not in taken)
+        if not options:
+            orders[i] = unit + ' D'
+            continue
+        values = values or _rules.get_board_factors(game, power)[0]
+        orders[i] = max(options, key=lambda o: values.get(unit[0] + ' ' + o.split()[3], 0))
+        taken.add(province(orders[i]))
+    return orders

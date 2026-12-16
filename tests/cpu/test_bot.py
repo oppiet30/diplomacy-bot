@@ -107,6 +107,66 @@ class BotTests(unittest.TestCase):
         for order in choose_orders(board.game, 'AUSTRIA'):
             self.assertIn(order, {'A RUM R ' + loc for loc in destinations} | {'A RUM D'})
 
+    def test_retreat_tries_other_destinations_before_disbanding(self):
+        engine = Game()
+        state = engine.get_state()
+        state['name'] = 'S1901R'
+        state['units']['FRANCE'] = ['*A BUR']
+        state['units']['GERMANY'] = ['A MUN']
+        state['retreats']['FRANCE'] = {'A BUR': ['PAR', 'PIC']}
+        engine.set_state(state)
+        # DumbBot picks a destination the server would not allow.
+        with patch('cpu_bot.strategy._rules.run_game', return_value=['A BUR R MUN']):
+            self.assertIn(choose_orders(engine, 'FRANCE')[0], ('A BUR R PAR', 'A BUR R PIC'))
+
+    def test_two_retreats_never_share_a_destination(self):
+        engine = Game()
+        state = engine.get_state()
+        state['name'] = 'S1901R'
+        state['units']['FRANCE'] = ['*A BUR', '*A BEL']
+        state['retreats']['FRANCE'] = {'A BUR': ['PIC'], 'A BEL': ['PIC']}
+        engine.set_state(state)
+        with patch('cpu_bot.strategy._rules.run_game', return_value=[]):
+            orders = choose_orders(engine, 'FRANCE')
+        self.assertEqual(sorted(order.split()[2] for order in orders), ['D', 'R'])
+
+    def test_one_broken_response_does_not_stop_the_run(self):
+        context, public = snapshot()
+        lines = []
+
+        class Fake:
+            url = 'http://webdip.local/api.php'
+            def __init__(self, url, key): self.broken = key.startswith('a')
+            def context(self, _):
+                if self.broken:
+                    raise AttributeError('server text that must not be logged')
+                return copy.deepcopy(context)
+            def public_file(self, file): return public if 'game.json' in file['url'] else VARIANT
+
+        config = dict(api_url=Fake.url, api_keys=dict(bot1='a' * 64, bot2='b' * 64), game_ids=[5])
+        self.assertEqual(run(config, log=lines.append, client_class=Fake), 1)
+        self.assertEqual(lines[0], 'bot1 game 5: ERROR unexpected AttributeError')
+        self.assertIn('bot2 game 5: dry run (DumbBot)', lines[1])
+
+    def test_truncated_response_is_a_plain_error(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header('Content-Length', '100')
+                self.end_headers()
+                self.wfile.write(b'{')
+            def log_message(self, *args): pass
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            url = f'http://127.0.0.1:{server.server_port}/api.php'
+            with self.assertRaisesRegex(ValueError, 'Cannot connect'):
+                Client(url, 'a' * 64).request(url)
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_self_play_and_api_conversion_all_phases(self):
         random.seed(42);engine=Game();phases=set()
         for _ in range(40):

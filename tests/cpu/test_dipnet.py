@@ -87,6 +87,94 @@ class DipNetTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn('dry run (DumbBot)', output)
 
+    def test_orders_refused_by_the_server_fall_back_to_dumbbot(self):
+        for refusal in ('dropped', 'http 400'):
+            context, public = snapshot()
+            context['files']['history'] = dict(url='cache/games/0/5/history.json', version='1')
+            posts, ready, lines = [], [], []
+
+            class Fake:
+                url = 'http://webdip.local/api.php'
+                def __init__(self, *args): pass
+                def context(self, _):
+                    result = copy.deepcopy(context)
+                    if ready:
+                        result['member']['orderStatus'] = ['Ready', 'Completed']
+                    return result
+                def public_file(self, file):
+                    if 'history' in file['url']:
+                        return {'phases': []}
+                    return public if 'game.json' in file['url'] else VARIANT
+                def request(self, url, private, payload):
+                    posts.append(copy.deepcopy(payload))
+                    if len(posts) == 1:
+                        if refusal == 'http 400':
+                            raise ValueError('HTTP request failed: 400')
+                        return []
+                    if payload['ready'] == 'Yes':
+                        ready.append(True)
+                    return payload['orders']
+
+            with self.subTest(refusal=refusal), service(200, {'orders': OPENING}) as (url, _):
+                config = dict(api_url=Fake.url, api_keys=dict(bot1='a' * 64), game_ids=[5], dipnet_url=url)
+                self.assertEqual(run(config, submit=True, log=lines.append, client_class=Fake), 0)
+                self.assertEqual([p['ready'] for p in posts], ['No', 'No', 'Yes'])
+                self.assertIn('retrying with DumbBot', lines[0])
+                self.assertIn('submitted (DumbBot)', lines[1])
+
+    def test_service_redirect_is_not_followed(self):
+        followed = []
+
+        class Target(BaseHTTPRequestHandler):
+            def do_GET(self):
+                followed.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({'orders': OPENING}).encode())
+
+            def log_message(self, *args):
+                pass
+
+        class Redirect(Target):
+            def do_POST(self):
+                self.rfile.read(int(self.headers['Content-Length']))
+                self.send_response(302)
+                self.send_header('Location', 'http://127.0.0.1:%d/elsewhere' % target.server_port)
+                self.end_headers()
+
+        target = ThreadingHTTPServer(('127.0.0.1', 0), Target)
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Redirect)
+        for each in (target, server):
+            threading.Thread(target=each.serve_forever, daemon=True).start()
+        try:
+            code, output = dry_run('http://127.0.0.1:%d' % server.server_port)
+        finally:
+            for each in (target, server):
+                each.shutdown()
+                each.server_close()
+        self.assertEqual(followed, [])
+        self.assertIn('dry run (DumbBot)', output)
+
+    def test_history_keeps_coasts_and_via(self):
+        context, public = snapshot()
+        board = Board(context, public, VARIANT)
+
+        def unit(kind, terr):
+            return dict(countryID=2, type=kind, terrID=byname(terr), retreating=False)
+
+        def order(kind, terr, unit_type, to, source=None, via=False):
+            return dict(countryID=2, terrID=byname(terr), unitType=unit_type, type=kind, viaConvoy=via,
+                        toTerrID=byname(to), fromTerrID=byname(source) if source else None)
+
+        history = {'phases': [dict(
+            turn=0, phase='Diplomacy', centers=[],
+            units=[unit('Fleet', 'Spain (South Coast)'), unit('Fleet', 'Mid-Atlantic Ocean'), unit('Army', 'Yorkshire')],
+            orders=[order('Support hold', 'Mid-Atlantic Ocean', 'Fleet', 'Spain'),
+                    order('Move', 'Yorkshire', 'Army', 'Holland', via=True),
+                    order('Move', 'Spain (South Coast)', 'Fleet', 'Western Mediterranean', via='No')])]}
+        orders = previous_movement(board, history, 1, 'Diplomacy')['orders']['FRANCE']
+        self.assertEqual(orders, ['F MAO S F SPA/SC', 'A YOR - HOL VIA', 'F SPA/SC - WES'])
+
     def test_build_and_removal_counts(self):
         engine = Game()
         state = engine.get_state()

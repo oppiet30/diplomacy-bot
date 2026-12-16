@@ -3,17 +3,19 @@ import hashlib
 import json
 import random
 import re
+from collections import Counter
+from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urljoin, urlsplit
-from urllib.request import Request, HTTPRedirectHandler, build_opener
+from urllib.request import Request, build_opener
 from .board import Board
 from .dipnet import previous_movement, request_orders, validate_url
+from .net import NoRedirect
 from .strategy import choose_orders
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
+class Rejected(ValueError):
+    """The server refused this order set; a different one may be accepted."""
 
 
 class Client:
@@ -34,7 +36,7 @@ class Client:
                 return json.load(response)
         except HTTPError as error:
             raise ValueError('HTTP request failed: ' + str(error.code)) from None
-        except URLError:
+        except (URLError, HTTPException):
             raise ValueError('Cannot connect to webDiplomacy') from None
 
     def context(self, game_id):
@@ -84,13 +86,24 @@ def orders_match(expected, saved):
         free = kind in ('Build Army', 'Build Fleet', 'Destroy', 'Wait')
         return (kind, 0 if free else (row.get('terrID') or 0), row.get('toTerrID') or 0,
                 row.get('fromTerrID') or 0, row.get('viaConvoy') in ('Yes', True))
-    from collections import Counter
     wanted = Counter(signature(row) for row in expected)
     actual = Counter(signature(row) for row in saved)
     wait = ('Wait', 0, 0, 0, False)
     if wanted[wait] and actual[wait] >= wanted[wait]:
         actual[wait] = wanted[wait]
     return actual == wanted
+
+
+def describe(error):
+    """Unexpected errors can quote server data, so only their type is logged."""
+    if isinstance(error, (ValueError, KeyError, TypeError, OSError)):
+        return str(error)
+    return 'unexpected ' + type(error).__name__
+
+
+def dumbbot_orders(board, power, seed):
+    random.seed(seed)
+    return choose_orders(board.game, power)
 
 
 def decide_orders(config, client, context, board, power, seed, warn):
@@ -102,14 +115,33 @@ def decide_orders(config, client, context, board, power, seed, warn):
         try:
             history = client.public_file(context['files']['history'])
             previous = previous_movement(board, history, game['turn'], game['phase'])
-        except (ValueError, KeyError, TypeError, OSError):
+        except Exception:
             warn('move history unavailable; asking DipNet without it')
         try:
             return 'DipNet', request_orders(url, board.game, power, previous, seed % (2**31 - 2) + 1)
-        except (ValueError, KeyError, TypeError, OSError) as error:
-            warn(f'{error}; using DumbBot')
-    random.seed(seed)
-    return 'DumbBot', choose_orders(board.game, power)
+        except Exception as error:
+            warn(f'{describe(error)}; using DumbBot')
+    return 'DumbBot', dumbbot_orders(board, power, seed)
+
+
+def send_orders(client, game, payload):
+    """Save unready, check what the server kept, then mark ready."""
+    def post(ready):
+        try:
+            return client.request(client.url + '?route=game/orders', True, dict(payload, ready=ready))
+        except ValueError as error:
+            if str(error) == 'HTTP request failed: 400':
+                raise Rejected(str(error)) from None
+            raise
+
+    received = post('No')
+    if not isinstance(received, list) or not orders_match(payload['orders'], received):
+        raise Rejected('Server did not save the requested orders; left unready')
+    post('Yes')
+    saved = client.context(game['gameID'])
+    if (saved['game']['turn'], saved['game']['phase']) == (game['turn'], game['phase']):
+        if not {'Ready', 'Completed'}.issubset(saved['member']['orderStatus']):
+            raise Rejected('Server did not confirm complete, ready orders')
 
 
 def run(config, submit=False, log=print, client_class=Client):
@@ -136,34 +168,37 @@ def run(config, submit=False, log=print, client_class=Client):
                 seed = int.from_bytes(hashlib.sha256(f'{game_id}:{country}:{game["turn"]}:{game["phase"]}'.encode()).digest(), 'big')
                 source, orders = decide_orders(config, client, context, board, power, seed,
                                                lambda text: log(f'{label} game {game_id}: {text}'))
-                # webDiplomacy caps builds at the number of free home centers.
-                # The engine can append WAIVE for additional unavailable builds.
-                if game['phase'] == 'Builds' and isinstance(slots, list):
-                    orders = orders[:len(slots)]
-                payload = {k: game[k] for k in ('gameID', 'turn', 'phase')}
-                payload.update(countryID=country, ready='Yes', orders=[board.translate(o, country) for o in orders])
+
+                def payload_for(orders):
+                    # webDiplomacy caps builds at the number of free home centers.
+                    # The engine can append WAIVE for additional unavailable builds.
+                    if game['phase'] == 'Builds' and isinstance(slots, list):
+                        orders = orders[:len(slots)]
+                    payload = {k: game[k] for k in ('gameID', 'turn', 'phase')}
+                    payload.update(countryID=country, ready='Yes', orders=[board.translate(o, country) for o in orders])
+                    return orders, payload
+
+                orders, payload = payload_for(orders)
                 if submit:
                     # Recheck the snapshot before writing; the server also rejects stale turn/phase.
                     latest = client.context(game_id)
                     if not playable(latest) or any(latest['game'][k] != game[k] for k in ('turn', 'phase')):
                         raise ValueError('Game changed before submission; retry next run')
-                    payload['ready'] = 'No'
-                    received = client.request(client.url + '?route=game/orders', True, payload)
-                    if not isinstance(received, list) or not orders_match(payload['orders'], received):
-                        raise ValueError('Server did not save the requested orders; left unready')
-                    payload['ready'] = 'Yes'
-                    client.request(client.url + '?route=game/orders', True, payload)
-                    saved = client.context(game_id)
-                    if (saved['game']['turn'], saved['game']['phase']) == (game['turn'], game['phase']):
-                        status = saved['member']['orderStatus']
-                        if not {'Ready', 'Completed'}.issubset(status):
-                            raise ValueError('Server did not confirm complete, ready orders')
+                    try:
+                        send_orders(client, game, payload)
+                    except Rejected as error:
+                        if source != 'DipNet':
+                            raise
+                        log(f'{label} game {game_id}: {error}; retrying with DumbBot')
+                        source = 'DumbBot'
+                        orders, payload = payload_for(dumbbot_orders(board, power, seed))
+                        send_orders(client, game, payload)
                     log(f'{label} game {game_id}: submitted ({source}) {orders}')
                 else:
                     log(f'{label} game {game_id}: dry run ({source}) {json.dumps(payload)}')
-            except (ValueError, KeyError, TypeError, OSError) as error:
+            except Exception as error:
                 errors += 1
-                message = str(error)
+                message = describe(error)
                 for secret in config['api_keys'].values():
                     message = message.replace(secret, '[REDACTED]')
                 log(f'{label} game {game_id}: ERROR {message}')
