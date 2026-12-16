@@ -18,7 +18,7 @@ Use Python 3.11 or newer (CI covers 3.11–3.14; also passes locally on 3.15). K
 
 ```bash
 cd ~
-git clone --branch feature/cpu-webdip-bot https://github.com/oppiet30/diplomacy-bot.git
+git clone https://github.com/oppiet30/diplomacy-bot.git
 cd diplomacy-bot
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements-cpu.txt

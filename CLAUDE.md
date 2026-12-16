@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Two codebases in one repo
 
-- **`cpu_bot/`** — the active work on this fork (branch `feature/cpu-webdip-bot`): a small, CPU-only, rule-based DumbBot client for a local webDiplomacy server. See `CPU-BOT.md` for install, config and cron setup.
+- **`cpu_bot/`** — the active work on this fork: a small, CPU-only, rule-based DumbBot client for a local webDiplomacy server. See `CPU-BOT.md` for install, config and cron setup.
 - **`diplomacy_research/`** — the upstream neural (supervised/RL) No Press Diplomacy research code, with legacy TensorFlow/Singularity/Redis dependencies (Python 3.5–3.7). It is not modernized here; don't touch it for CPU-bot work. The optional DipNet service does import it (encoder and protos). Its `run_tests.sh` (pytest + pylint) applies only to this legacy code.
 
 ## CPU bot commands
