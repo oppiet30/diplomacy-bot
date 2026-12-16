@@ -1,0 +1,6 @@
+*
+!diplomacy_research
+!dipnet_service/service.py
+**/__pycache__
+**/*.zip
+**/saved_model.pb
