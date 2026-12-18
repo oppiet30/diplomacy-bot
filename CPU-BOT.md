@@ -115,6 +115,11 @@ an illegal or incomplete set. It is off unless `dipnet_url` is configured.
 for a bot on any website without the author's written consent. Get your own
 permission first and follow its conditions. Never commit or redistribute them.
 
+**Credit:** DipNet and its training code are the work of Philip Paquette and
+his co-authors ("No Press Diplomacy: Modeling Multi-Agent Gameplay", NeurIPS
+2019); this section only runs their published model. The weights are used here
+with the author's permission, on a private server only.
+
 Download the weights outside the checkout, then build and start the service:
 
 ```bash
